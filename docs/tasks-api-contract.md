@@ -49,7 +49,9 @@ validates the payload at runtime with the contract Zod schema:
 
 Non-2xx responses throw `TaskApiError` with `status` and the contract error
 fields `error`, `code`, and `issues`. A 2xx response that does not match the
-contract throws `TaskApiContractError`.
+contract throws `TaskApiContractError`. A 204 or 205 response has no JSON body;
+`requestJson` reports a clear contract error for those, and callers use
+`requestNoContent` for endpoints that return no body.
 
 These functions are used by the task history page, the task creation form, the
 task detail page (cancel + stream), and `lib/task-detail.ts`.

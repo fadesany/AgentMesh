@@ -25,6 +25,7 @@ import {
   listTasks,
   parseTaskEventData,
   parseTaskStreamFrame,
+  requestNoContent,
   TaskApiContractError,
   TaskApiError,
 } from "./tasks-client";
@@ -160,6 +161,47 @@ test("getTaskDetail and cancelTask encode ids and parse responses", async () => 
 
 test("error examples parse as ApiError", () => {
   assert.equal(TASK_API_ERROR_EXAMPLE.error, "invalid_input");
+});
+
+test("requestNoContent accepts 204 and 200 responses without a JSON body", async () => {
+  const calls: string[] = [];
+  const emptyFetch = (async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  await requestNoContent("/api/tasks/task_123/ack", { method: "POST" }, { fetch: emptyFetch });
+  assert.deepEqual(calls, ["/api/tasks/task_123/ack"]);
+});
+
+test("requestNoContent throws TaskApiError for non-2xx responses", async () => {
+  const errorFetch = (async () =>
+    new Response(JSON.stringify(TASK_API_ERROR_EXAMPLE), {
+      status: 404,
+      headers: { "Content-Type": "application/json" },
+    })) as typeof fetch;
+
+  await assert.rejects(
+    () => requestNoContent("/api/tasks/missing", { method: "POST" }, { fetch: errorFetch }),
+    (error: unknown) => {
+      assert.ok(error instanceof TaskApiError);
+      assert.equal(error.status, 404);
+      return true;
+    }
+  );
+});
+
+test("requestJson reports a clear contract error for a 204 response", async () => {
+  const emptyFetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+
+  await assert.rejects(
+    () => listTasks({}, { fetch: emptyFetch }),
+    (error: unknown) => {
+      assert.ok(error instanceof TaskApiContractError);
+      assert.match(error.message, /204 No Content/);
+      return true;
+    }
+  );
 });
 
 test("parseTaskStreamFrame decodes id and event data", () => {

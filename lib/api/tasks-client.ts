@@ -66,37 +66,63 @@ function formatIssues(error: z.ZodError): string[] {
   });
 }
 
+async function sendRequest(
+  url: string,
+  init: RequestInit,
+  options: TaskRequestOptions
+): Promise<Response> {
+  const fetchImpl = options.fetch ?? fetch;
+  return fetchImpl(url, {
+    ...init,
+    cache: "no-store",
+    signal: options.signal,
+  });
+}
+
+/** Read a response body as JSON. 204/205 and empty bodies return undefined. */
+async function readJsonBody(response: Response): Promise<unknown> {
+  if (response.status === 204 || response.status === 205) return undefined;
+  const text = await response.text();
+  if (text.trim() === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function throwApiError(status: number, data: unknown): never {
+  const parsedError = ApiErrorSchema.safeParse(data);
+  if (parsedError.success) {
+    throw new TaskApiError(
+      status,
+      parsedError.data.error,
+      parsedError.data.code,
+      parsedError.data.issues
+    );
+  }
+  throw new TaskApiError(status, `Request failed with status ${status}`);
+}
+
 async function requestJson<T>(
   url: string,
   schema: z.ZodType<T>,
   init: RequestInit,
   options: TaskRequestOptions
 ): Promise<T> {
-  const fetchImpl = options.fetch ?? fetch;
-  const response = await fetchImpl(url, {
-    ...init,
-    cache: "no-store",
-    signal: options.signal,
-  });
-
-  let data: unknown = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
+  const response = await sendRequest(url, init, options);
+  const data = await readJsonBody(response);
 
   if (!response.ok) {
-    const parsedError = ApiErrorSchema.safeParse(data);
-    if (parsedError.success) {
-      throw new TaskApiError(
-        response.status,
-        parsedError.data.error,
-        parsedError.data.code,
-        parsedError.data.issues
-      );
-    }
-    throw new TaskApiError(response.status, `Request failed with status ${response.status}`);
+    throwApiError(response.status, data);
+  }
+
+  if (data === undefined) {
+    throw new TaskApiContractError(url, [
+      response.status === 204 || response.status === 205
+        ? `<root>: expected a JSON body but got ${response.status} No Content`
+        : "<root>: expected a JSON body but got an empty response",
+    ]);
   }
 
   const parsed = schema.safeParse(data);
@@ -104,6 +130,23 @@ async function requestJson<T>(
     throw new TaskApiContractError(url, formatIssues(parsed.error));
   }
   return parsed.data;
+}
+
+/**
+ * Send a request for an endpoint that returns no body, such as 204 No Content.
+ *
+ * Throws `TaskApiError` for non-2xx responses. A 2xx response is valid with an
+ * empty body or an ignored body.
+ */
+export async function requestNoContent(
+  url: string,
+  init: RequestInit = {},
+  options: TaskRequestOptions = {}
+): Promise<void> {
+  const response = await sendRequest(url, init, options);
+  if (!response.ok) {
+    throwApiError(response.status, await readJsonBody(response));
+  }
 }
 
 /** GET /api/tasks — cursor-paginated task history with optional filters. */
